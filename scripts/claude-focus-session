@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Brings a Claude Code session's Rex pane to the front.
+
+Usage: claude-focus-session CLAUDE_PID [SESSION_ID]
+
+The resource watchdog runs it when a notification is clicked; set
+RESOURCE_WATCHDOG_ON_CLICK='~/.dotfiles/scripts/claude-focus-session {pid} {session}'.
+A click runs it with an empty environment, so REX_SERVER and REX_BLOCK come from
+the Claude process. Rex.app accepts session.select only with Remote Control on
+(Settings > General).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+REX_APP = "com.superlogical.rex"
+LOG = os.path.expanduser("~/.local/state/claude-resource-guard/focus.log")
+REX_CANDIDATES = [
+    os.path.expanduser("~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/"
+                       "Rex Server.app/Contents/MacOS/rex"),
+    "/opt/homebrew/bin/rex",
+    "/usr/local/bin/rex",
+]
+
+
+def log(msg):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg))
+
+
+def process_env(pid):
+    """The environment of one of the user's own processes; 'ps e' appends it to the command."""
+    out = subprocess.run(["/bin/ps", "eww", "-o", "command=", "-p", str(pid)],
+                         capture_output=True, text=True).stdout
+    return dict(m.groups() for m in re.finditer(r"(?:^|\s)(REX_[A-Z_]+)=(\S+)", out))
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    env = process_env(sys.argv[1])
+    block, server = env.get("REX_BLOCK"), env.get("REX_SERVER")
+    rex = shutil.which("rex") or next((p for p in REX_CANDIDATES if os.access(p, os.X_OK)), None)
+    if not (block and server and rex):
+        log("pid %s: no Rex pane (block=%s server=%s rex=%s)" % (sys.argv[1], block, server, rex))
+        return
+    run_env = dict(os.environ, REX_SERVER=server)
+
+    def rex_json(*args):
+        try:
+            res = subprocess.run([rex] + list(args) + ["--json"], env=run_env, capture_output=True,
+                                 text=True, timeout=10)
+            return json.loads(res.stdout or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+
+    window = rex_json("block", "inspect", block).get("block", {}).get("window_id")
+    session = rex_json("window", "inspect", window).get("session_id") if window else None
+    apps = [c["client_id"] for c in rex_json("client", "ls").get("clients", [])
+            if c.get("info", {}).get("kind") == "app"]
+    calls = [["-C", c, "do", "session.select", "session_id=" + session, "window_id=" + window]
+             for c in apps if session] + [["block", "focus", block]]
+    for args in calls:
+        res = subprocess.run([rex] + args, env=run_env, capture_output=True, text=True, timeout=10)
+        if res.returncode != 0:
+            log("rex %s: %s" % (" ".join(args), res.stderr.strip()))
+    subprocess.run(["/usr/bin/open", "-b", REX_APP], capture_output=True)
+
+
+if __name__ == "__main__":
+    main()
