@@ -35,6 +35,12 @@ trap 'rm -f "$ERRFILE"' EXIT
 [ "$rc" -eq 0 ] && exit 0
 grep -q -E "$REAUTH_RE" "$ERRFILE" || exit "$rc"
 
+# the Claude Code sandbox blocks Apple Events, so the browser cannot open the login URL
+if [ -n "${SANDBOX_RUNTIME:-}" ]; then
+  msg "Google Cloud session expired, and the sandbox cannot open a browser. Re-run this command with the sandbox disabled, or run 'gcloud auth login' in a terminal."
+  exit "$rc"
+fi
+
 run_timeout() {
   local t=$1 pid i=0
   shift
