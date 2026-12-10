@@ -45,6 +45,7 @@ Scripts
 - `scripts/claude-sessions-restore.sh`: Restores another machine's sessions. `--list` shows the machines, `--from <machine>` picks one, `--map OLD=NEW` maps its paths onto this machine's.
 - `scripts/icm-db-restore.sh`: Restores that snapshot. `--list` shows available ones, `--commit <sha>` picks an older one, `--force` replaces an existing database.
 - `scripts/gcloud-shim/gcloud`: Shadows the SDK `gcloud` on `PATH`. When a non-interactive call (agents, `gke-gcloud-auth-plugin`, terraform) fails on an expired Google Cloud session, it opens the browser login once, waits for the approval, and re-runs the command. `GCLOUD_SHIM_DISABLE=1` bypasses it.
+- `scripts/gcloud-shim/terraform`: Shadows `terraform` on `PATH`. When a command fails on an expired Google Cloud session (`invalid_rapt`), `init`, `plan`, `validate`, `show`, `output`, `providers`, `graph` and `version` get one browser login through the gcloud shim and run again. Other subcommands, and calls inside the Claude Code sandbox, end with a message to run `gcloud auth login --update-adc`. `TERRAFORM_SHIM_DISABLE=1` bypasses it.
 
 Structure
 ---------
