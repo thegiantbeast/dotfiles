@@ -556,24 +556,56 @@ section_vscode() {
   known_cache "$AS/CachedExtensionVSIXs" SAFE "VS Code cached extension VSIX files" "rm -rf '$AS/CachedExtensionVSIXs'"
   known_cache "$AS/Cache" SAFE "VS Code HTTP cache" "rm -rf '$AS/Cache' '$AS/CachedData'"
   known_cache "$AS/logs" SAFE "VS Code logs" "rm -rf '$AS/logs'"
-  h2 "Extensions installed in more than one version (older copies are leftovers)"
-  local dup_total=0 dup_dirs=()
-  while read -r id; do
-    [[ -z "$id" ]] && continue
-    local versions n newest
-    versions=$(ls -d "$ext/$id"-[0-9]*/ 2>/dev/null | sed 's:/$::' | sort -V)
-    n=$(echo "$versions" | wc -l | tr -d ' '); (( n < 2 )) && continue
-    newest=$(echo "$versions" | tail -n1)
-    printf '  %s  keep: %s\n' "$id" "$(basename "$newest")"
-    while read -r v; do
-      [[ "$v" == "$newest" ]] && continue
-      local s; s=$(kb "$v")
-      printf '  %8s    old: %s\n' "$(hr "$s")" "$(basename "$v")"
-      dup_total=$(( dup_total + s )); dup_dirs+=("$v")
-    done <<< "$versions"
-  done < <(ls "$ext" | sed -E 's/-[0-9]+\.[0-9]+\.[0-9]+.*$//' | sort | uniq -d)
-  (( dup_total > 0 )) && cand "$dup_total" SAFE "VS Code old extension versions (${#dup_dirs[@]} dirs)" \
-    "rm -rf $(printf "'%s' " "${dup_dirs[@]}")"
+  # VS Code loads only the dirs its extensions.json files list (one for the
+  # default profile, one per extra profile).
+  # U = dir no list names; D = older entry of an extension listed more than once.
+  local kind name s unl_total=0 unl_dirs=() dup_total=0 dup_dirs=()
+  if [[ ! -f "$ext/extensions.json" ]]; then
+    note "no $ext/extensions.json: extension leftovers not checked"
+  else
+    while IFS=$'\t' read -r kind name; do
+      s=$(kb "$ext/$name")
+      if [[ $kind == U ]]; then unl_total=$(( unl_total + s )); unl_dirs+=("$ext/$name")
+      else dup_total=$(( dup_total + s )); dup_dirs+=("$ext/$name"); fi
+    done < <(/usr/bin/python3 -I - "$ext" "$AS"/User/profiles/*/extensions.json <<'PY' 2>/dev/null
+import json, os, sys
+ext, lists = sys.argv[1], [os.path.join(sys.argv[1], "extensions.json")] + sys.argv[2:]
+listed, default = set(), []
+for i, path in enumerate(lists):
+    try:
+        entries = json.load(open(path))
+    except (OSError, ValueError):
+        continue
+    for e in entries:
+        loc = e.get("relativeLocation") or os.path.basename((e.get("location") or {}).get("path", ""))
+        listed.add(loc)
+        if i == 0:
+            default.append((e, loc))
+for n in sorted(os.listdir(ext)):
+    if not n.startswith(".") and os.path.isdir(os.path.join(ext, n)) and n not in listed:
+        print("U\t" + n)
+by_id = {}
+for e, loc in default:
+    by_id.setdefault(e["identifier"]["id"].lower(), []).append((e.get("metadata", {}).get("installedTimestamp", 0), loc))
+for entries in by_id.values():
+    for _, loc in sorted(entries)[:-1]:
+        if os.path.isdir(os.path.join(ext, loc)):
+            print("D\t" + loc)
+PY
+)
+    h2 "Extension dirs that no extensions.json lists (VS Code does not load them)"
+    if (( ${#unl_dirs[@]} > 0 )); then
+      printf '  %8s  in %d dirs\n' "$(hr "$unl_total")" "${#unl_dirs[@]}"
+      cand "$unl_total" SAFE "VS Code extension dirs that no extensions.json lists (${#unl_dirs[@]})" \
+        "rm -rf $(printf "'%s' " "${unl_dirs[@]}")"
+    else note "(none)"; fi
+    h2 "Extensions listed more than once in extensions.json (older entries are stale)"
+    if (( ${#dup_dirs[@]} > 0 )); then
+      local d; for d in "${dup_dirs[@]}"; do printf '  %8s  %s\n' "$(hr "$(kb "$d")")" "$(basename "$d")"; done
+      cand "$dup_total" REVIEW "VS Code stale extension entries (${#dup_dirs[@]}): quit VS Code first" \
+        "remove these entries from $ext/extensions.json, then: rm -rf $(printf "'%s' " "${dup_dirs[@]}")"
+    else note "(none)"; fi
+  fi
   note "extensions dir total: $(hr "$(kb "$ext")")"
 }
 
