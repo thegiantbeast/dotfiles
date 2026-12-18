@@ -22,14 +22,23 @@
 #   --bucket-min S budget: pool lines smaller than this into one (default 1G)
 #   --top N        rows per table in the known-location sections (default 12)
 #   --root DIR     scan root, repeatable (default: $HOME /Applications /Library
-#                  /opt /private/var/folders /private/var/db /private/var/log
-#                  /Users/Shared /System/Volumes/Data/System)
+#                  /opt /usr/local /cores /private/tmp /private/var/folders
+#                  /private/var/db /private/var/log /Users/Shared
+#                  /System/Volumes/Data/System)
 #   --quick        skip the code-root and git-worktree sections
 #   --fetch        git fetch --prune before the merged check (network; refs move)
 #   --code-root    root of code checkouts (default ~/Code)
 #
 # Risk levels: SAFE = regenerated on demand, REVIEW = look at the list first,
-# DECISION = your data or a VM. Output also lands in ~/Library/Logs/disk-audit/.
+# DECISION = your data or a VM. Output also lands in ~/Library/Logs/disk-audit/
+# ($TMPDIR/disk-audit/ when that is not writable).
+#
+# Without root, du cannot read root-owned dirs; without Full Disk Access for the
+# terminal app, it cannot read TCC-protected dirs (Mail, Messages, Safari). The
+# "Paths du could not read" section counts them. For full coverage:
+#   sudo disk-audit.sh
+# Under sudo the script audits $SUDO_USER's home and runs brew, docker and git
+# fetch as that user.
 #
 # Adding knowledge: tag_for() maps a path pattern to a short label in the tree;
 # known_cache() and the section_* functions register reclaim candidates with
@@ -37,6 +46,15 @@
 #
 # Requires bash >= 4 (brew install bash).
 set -uo pipefail
+
+AS_ROOT=0
+if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
+  AS_ROOT=1
+  HOME=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | awk '{print $2}')
+  # git refuses repos owned by another user unless they are marked safe
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+fi
+as_user() { if [[ $AS_ROOT -eq 1 ]]; then sudo -u "$SUDO_USER" -H "$@"; else "$@"; fi; }
 
 MIN=300M
 DEPTH=8
@@ -64,7 +82,7 @@ while [[ $# -gt 0 ]]; do
     --fetch) FETCH=1 ;;
     --code-root) CODE_ROOT="$2"; shift ;;
     --no-color) COLOR=0 ;;
-    -h|--help) sed -n "2,37p" "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^set -uo/ {exit} NR > 1' "$0"; exit 0 ;;
     *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
   shift
@@ -73,7 +91,7 @@ done
 if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
   echo "bash >= 4 needed (brew install bash), found ${BASH_VERSION}" >&2; exit 2
 fi
-[[ ${#ROOTS[@]} -eq 0 ]] && ROOTS=("$HOME" /Applications /Library /opt /private/var/folders /private/var/db /private/var/log /Users/Shared /System/Volumes/Data/System)
+[[ ${#ROOTS[@]} -eq 0 ]] && ROOTS=("$HOME" /Applications /Library /opt /usr/local /cores /private/tmp /private/var/folders /private/var/db /private/var/log /Users/Shared /System/Volumes/Data/System)
 
 # size string -> KB
 to_kb() {
@@ -88,11 +106,14 @@ to_kb() {
 MIN_KB=$(to_kb "$MIN")
 
 LOG_DIR="${HOME}/Library/Logs/disk-audit"
-mkdir -p "$LOG_DIR"
+if ! { mkdir -p "$LOG_DIR" 2>/dev/null && [[ -w "$LOG_DIR" ]]; }; then
+  LOG_DIR="${TMPDIR:-/tmp}/disk-audit"; mkdir -p "$LOG_DIR"
+fi
 REPORT="${LOG_DIR}/$(date +%Y-%m-%d_%H%M%S).txt"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/disk-audit.XXXXXX")"
 CAND_FILE="$WORK/candidates.tsv"; : > "$CAND_FILE"
 HEAVY="$WORK/heavy.tsv"
+DU_ERR="$WORK/du_err.txt"; : > "$DU_ERR"
 trap 'rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------- helpers ---
@@ -171,6 +192,16 @@ tag_for() {
   esac
 }
 
+# in_base <worktree> <base>: base holds one commit whose patch-id equals the
+# branch's whole diff, which is how a squash merge of that branch tip looks.
+in_base() {
+  local wt=$1 base=$2 mb id
+  mb=$(git -C "$wt" merge-base HEAD "$base" 2>/dev/null) || return 1
+  id=$(git -C "$wt" diff "$mb" HEAD 2>/dev/null | git patch-id --stable | cut -d' ' -f1)
+  [[ -n "$id" ]] || return 1
+  git -C "$wt" log "$mb..$base" -p --no-merges 2>/dev/null | git patch-id --stable | cut -d' ' -f1 | grep -qx "$id"
+}
+
 git_default_remote_branch() {
   local ref
   ref=$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
@@ -188,7 +219,13 @@ section_overview() {
   df -h /System/Volumes/Data 2>/dev/null | awk 'NR==1 || /Data/ {print "  " $0}'
   h2 "Local APFS snapshots (OS updates hold space until they expire)"
   tmutil listlocalsnapshots / 2>/dev/null | sed 's/^/  /' || note "(tmutil unavailable)"
-  note "sizes: sudo diskutil apfs listSnapshots /System/Volumes/Data"
+  if [[ $EUID -eq 0 ]]; then
+    diskutil apfs listSnapshots /System/Volumes/Data 2>/dev/null | sed 's/^/  /'
+  else
+    note "sizes: sudo diskutil apfs listSnapshots /System/Volumes/Data"
+  fi
+  note "df excludes purgeable space; the macOS installer counts it as free."
+  note "Finder > Macintosh HD > Get Info shows 'Available' with purgeable included."
 }
 
 # One du -a pass per root; keep nodes >= MIN_KB; sorted largest first.
@@ -197,9 +234,22 @@ scan_heavy() {
   local r
   for r in "${ROOTS[@]}"; do
     [[ -e "$r" ]] || continue
-    du -xak "$r" 2>/dev/null | awk -v min="$MIN_KB" -F'\t' '$1 >= min' >> "$HEAVY"
+    du -xak "$r" 2>>"$DU_ERR" | awk -v min="$MIN_KB" -F'\t' '$1 >= min' >> "$HEAVY"
   done
   sort -t$'\t' -k1,1rn -o "$HEAVY" "$HEAVY"
+  grep -E ': (Permission denied|Operation not permitted)$' "$DU_ERR" \
+    | sed -E 's/^du: (.*): (Permission denied|Operation not permitted)$/\1/' > "$WORK/unread.txt"
+  UNREAD_N=$(wc -l < "$WORK/unread.txt" | tr -d ' ')
+}
+
+section_unreadable() {
+  (( UNREAD_N == 0 )) && return
+  h1 "Paths du could not read: $UNREAD_N (their size is in the 'not scanned' budget row)"
+  note "grouped by their first 4 path levels, most entries first"
+  awk -F/ '{ p = ""; for (i = 2; i <= 5 && i <= NF; i++) p = p "/" $i; print p }' "$WORK/unread.txt" \
+    | sort | uniq -c | sort -rn | head -n "$TOP" | awk '{ n = $1; $1 = ""; printf "  %8d %s\n", n, $0 }'
+  [[ $EUID -ne 0 ]] && note "root-owned dirs: run again with sudo"
+  note "Mail, Messages, Safari and some Containers need Full Disk Access for the terminal app"
 }
 
 section_drilldown() {
@@ -302,7 +352,8 @@ section_budget() {
   local scanned; scanned=$(awk -F'\t' '$2=="S"{print $1}' "$WORK/budget.tsv")
   local unscanned=$(( DATA_USED_KB - scanned )); (( unscanned < 0 )) && unscanned=0
   grep -v $'\tS\t' "$WORK/budget.tsv" > "$WORK/rows.tsv"
-  printf '%d\tX\tData volume outside the scan roots (Spotlight index, fseventsd, root-only dirs)\n' "$unscanned" >> "$WORK/rows.tsv"
+  printf '%d\tX\tData volume not scanned: %d unreadable paths, Spotlight index, fseventsd, dirs outside the roots\n' \
+    "$unscanned" "$UNREAD_N" >> "$WORK/rows.tsv"
   printf '%d\tV\tOther APFS volumes: macOS system, Preboot, Recovery, swap\n' "$OTHER_VOL_KB" >> "$WORK/rows.tsv"
   printf '%d\tF\tFree\n' "$CONT_FREE_KB" >> "$WORK/rows.tsv"
   # The rows must add up to the container. Whatever they miss is APFS metadata,
@@ -381,7 +432,7 @@ section_vms() {
     printf '  %8s  OrbStack data.img.raw (allocated; apparent %s, sparse: shrinks when data inside is deleted)\n' \
       "$(hr "$size")" "$(hr "$(apparent_kb "$f")")"
     if pgrep -qf 'OrbStack.app' 2>/dev/null; then
-      docker system df 2>/dev/null | sed 's/^/    /'; orb list 2>/dev/null | sed 's/^/    /'
+      as_user docker system df 2>/dev/null | sed 's/^/    /'; as_user orb list 2>/dev/null | sed 's/^/    /'
     else
       note "OrbStack not running: start it, then 'docker system df' and 'orb list' show what is inside"
     fi
@@ -414,9 +465,9 @@ section_vms() {
 section_dev_caches() {
   h1 "Package, tool and app caches (known locations)"
   if command -v brew >/dev/null; then
-    local bkb; bkb=$(kb "$(brew --cache 2>/dev/null)")
+    local bkb; bkb=$(kb "$(as_user brew --cache 2>/dev/null)")
     printf '  %8s  %-10s Homebrew cache (downloads, old bottles)\n' "$(hr "$bkb")" SAFE
-    brew cleanup -n --prune=all 2>/dev/null | grep -i 'would free' | sed 's/^/    /'
+    as_user brew cleanup -n --prune=all 2>/dev/null | grep -i 'would free' | sed 's/^/    /'
     cand "$bkb" SAFE "Homebrew downloads + outdated kegs" "brew cleanup --prune=all"
   fi
   local AS="$HOME/Library/Application Support"
@@ -458,8 +509,44 @@ section_dev_caches() {
     "rm -rf $HOME/Library/Caches/com.microsoft.VSCode.ShipIt"
   known_cache "$HOME/Library/Caches/loom-updater" SAFE "Loom update downloads" "rm -rf $HOME/Library/Caches/loom-updater"
   known_cache "$HOME/.Trash"          SAFE "Trash"                     "Finder > Empty Trash"
+  known_cache "$HOME/.bun/install/cache" SAFE "bun cache"              "bun pm cache rm"
   h2 "Other ~/Library/Caches entries (browsers rebuild theirs; leave unless desperate)"
   top_table "$TOP" "$HOME"/Library/Caches/*
+}
+
+section_extra() {
+  h1 "Models, toolchains, simulators, backups, installers, system logs"
+  local AS="$HOME/Library/Application Support" f size
+  known_cache "$HOME/.ollama/models" DECISION "Ollama models" "ollama list; ollama rm <model>"
+  known_cache "$HOME/.lmstudio/models" DECISION "LM Studio models" "remove them in LM Studio > My Models"
+  known_cache "$HOME/.cache/lm-studio/models" DECISION "LM Studio models (old location)" "remove them in LM Studio > My Models"
+  known_cache "$HOME/.cache/huggingface" REVIEW "Hugging Face model cache" \
+    "huggingface-cli scan-cache; huggingface-cli delete-cache"
+  known_cache "$HOME/.nvm/versions/node" REVIEW "nvm Node versions" "nvm ls; nvm uninstall <version>"
+  known_cache "$HOME/.rustup/toolchains" REVIEW "rustup toolchains" "rustup toolchain list; rustup toolchain uninstall <name>"
+  known_cache "$HOME/.claude/projects" REVIEW "Claude Code session transcripts" \
+    "lower cleanupPeriodDays in ~/.claude/settings.json, or remove old project dirs"
+  known_cache "$AS/MobileSync/Backup" DECISION "iPhone/iPad backups" "Finder > device > Manage Backups"
+  known_cache "$HOME/Library/Messages/Attachments" DECISION "Messages attachments" \
+    "Messages > Settings > General > Keep messages; or System Settings > Storage > Messages"
+  local sim_assets=/System/Volumes/Data/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime
+  if [[ -d /Library/Developer/CoreSimulator || -d "$sim_assets" ]]; then
+    size=$(kb /Library/Developer/CoreSimulator "$sim_assets")
+    printf '  %8s  %-10s iOS simulator runtimes (/Library/Developer/CoreSimulator + AssetsV2)\n' "$(hr "$size")" DECISION
+    command -v xcrun >/dev/null && as_user xcrun simctl runtime list 2>/dev/null | sed 's/^/    /'
+    cand "$size" DECISION "iOS simulator runtimes" "xcrun simctl runtime list; xcrun simctl runtime delete <id>"
+  fi
+  for f in /Applications/Install\ macOS*.app; do
+    [[ -d "$f" ]] || continue
+    known_cache "$f" DECISION "macOS installer $(basename "$f")" "rm -rf '$f'"
+  done
+  known_cache /cores SAFE "kernel/process core dumps" "sudo rm -f /cores/core.*"
+  known_cache /private/var/db/diagnostics REVIEW "unified log store" "sudo log erase --all   # removes the system logs"
+  f=/System/Volumes/Data/System/Library/AssetsV2/com_apple_MobileAsset_MacSoftwareUpdate
+  if [[ -d "$f" ]]; then
+    size=$(kb "$f")
+    printf '  %8s  %-10s downloaded macOS update (purgeable; keep it if it is the update you will install)\n' "$(hr "$size")" INFO
+  fi
 }
 
 section_vscode() {
@@ -535,12 +622,15 @@ section_worktrees() {
     n=$(git -C "$bare" worktree list --porcelain 2>/dev/null | grep -c '^worktree ')
     (( n < 2 )) && continue
     h2 "$(short "$repo_dir")  ($((n-1)) worktrees, objects $(hr "$(kb "$bare/objects")"))"
-    [[ $FETCH -eq 1 ]] && git -C "$bare" fetch --prune --quiet origin 2>/dev/null
+    [[ $FETCH -eq 1 ]] && as_user git -C "$bare" fetch --prune --quiet origin 2>/dev/null
     base=$(git_default_remote_branch "$bare")
     if [[ -z "$base" ]]; then note "no origin/master or origin/main ref: merged check skipped"
-    else note "merged = HEAD is an ancestor of $base (local ref dated $(git -C "$bare" log -1 --format=%cs "$base" 2>/dev/null)); --fetch refreshes it"; fi
+    else
+      note "merged: yes = HEAD is an ancestor of $base; squash = the branch's changed files match $base"
+      note "gone = upstream branch deleted on origin; $base local ref dated $(git -C "$bare" log -1 --format=%cs "$base" 2>/dev/null); --fetch refreshes both"
+    fi
     local removable_kb=0 removable=() wt
-    printf '  %8s %8s %8s  %-10s %-6s %-5s %s\n' total node_mod other last dirty mergd worktree
+    printf '  %8s %8s %8s  %-10s %-6s %-6s %s\n' total node_mod other last dirty merged worktree
     while read -r wt; do
       [[ -d "$wt" && "$wt" != "$bare" ]] || continue
       local total nm=0 other last dirty merged branch mark s p
@@ -553,20 +643,30 @@ section_worktrees() {
       branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)
       merged="-"
       if [[ -n "$base" ]]; then
-        if git -C "$wt" merge-base --is-ancestor HEAD "$base" 2>/dev/null; then merged=yes; else merged=no; fi
+        if git -C "$wt" merge-base --is-ancestor HEAD "$base" 2>/dev/null; then merged=yes
+        elif in_base "$wt" "$base"; then merged=squash
+        elif [[ "$(git -C "$wt" for-each-ref --format='%(upstream:track)' "refs/heads/$branch" 2>/dev/null)" == "[gone]" ]]; then merged=gone
+        else merged=no; fi
       fi
       mark=""
-      if [[ "$merged" == yes && "$branch" != master && "$branch" != main ]]; then
-        if [[ "$dirty" == 0 ]]; then mark="  <- removable"; removable_kb=$(( removable_kb + total )); removable+=("$(basename "$wt")")
-        else mark="  <- merged, but $dirty uncommitted paths"; fi
+      if [[ "$branch" != master && "$branch" != main ]]; then
+        case "$merged" in
+          yes|squash)
+            if [[ "$dirty" == 0 ]]; then mark="  <- removable"; removable_kb=$(( removable_kb + total )); removable+=("$wt")
+            elif [[ "$merged" == yes ]]; then mark="  <- no commits of its own; $dirty uncommitted paths hold its work"
+            else mark="  <- merged, but $dirty uncommitted paths"; fi ;;
+          gone) mark="  <- upstream deleted: check the PR, then remove" ;;
+        esac
       fi
-      printf '  %8s %8s %8s  %-10s %-6s %-5s %s (%s)%s\n' \
+      printf '  %8s %8s %8s  %-10s %-6s %-6s %s (%s)%s\n' \
         "$(hr "$total")" "$(hr "$nm")" "$(hr "$other")" "$last" "$dirty" "$merged" "$(basename "$wt")" "$branch" "$mark"
     done < <(git -C "$bare" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print $2}' \
              | while read -r p; do echo "$(kb "$p")"$'\t'"$p"; done | sort -rn | cut -f2)
     if (( ${#removable[@]} > 0 )); then
-      cand "$removable_kb" REVIEW "merged + clean worktrees in $(short "$repo_dir"): ${removable[*]}" \
-        "cd '$bare' && for w in ${removable[*]}; do git worktree remove \"\$w\"; done"
+      local names=() quoted=() w
+      for w in "${removable[@]}"; do names+=("$(basename "$w")"); quoted+=("'$w'"); done
+      cand "$removable_kb" REVIEW "merged + clean worktrees in $(short "$repo_dir"): ${names[*]}" \
+        "for w in ${quoted[*]}; do git -C '$bare' worktree remove \"\$w\"; done"
     fi
     local sample; sample=$(git -C "$bare" worktree list --porcelain | awk '/^worktree /{print $2}' | sed -n 2p)
     if [[ -d "$sample" ]]; then
@@ -595,6 +695,7 @@ section_summary() {
   done < "$CAND_FILE"
   printf '\n  SAFE %s   REVIEW %s   DECISION %s   (sums overlap where one item contains another)\n' \
     "$(hr $safe)" "$(hr $review)" "$(hr $decision)"
+  note "du counts each APFS clone at full size: removing a cloned file frees less than its line shows"
   printf '\n  report saved: %s\n' "$(short "$REPORT")"
   local prev; prev=$(ls -1 "$LOG_DIR"/*.txt 2>/dev/null | grep -v "$(basename "$REPORT")" | tail -n1)
   [[ -n "$prev" ]] && printf '  previous:     %s\n' "$(short "$prev")"
@@ -606,14 +707,17 @@ main() {
   scan_heavy
   note "scanned ${ROOTS[*]/#$HOME/~} in $((SECONDS - t0))s, $(wc -l < "$HEAVY" | tr -d " ") nodes >= $MIN"
   section_budget
+  section_unreadable
   section_home_categories
   section_drilldown
   section_big_files
   section_vms
   section_dev_caches
+  section_extra
   section_vscode
   section_downloads
   if [[ $QUICK -eq 0 ]]; then section_code; section_worktrees; else h1 "Code root and worktrees skipped (--quick)"; fi
   section_summary
 }
 main 2>&1 | tee "$REPORT"
+if [[ $AS_ROOT -eq 1 ]]; then chown -R "$SUDO_USER" "$LOG_DIR"; fi
