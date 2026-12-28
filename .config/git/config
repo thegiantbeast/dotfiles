@@ -2,6 +2,9 @@
 	name = "Ricardo Ferreira"
 	email = me+github@ricardoferreira.eu
 
+[github]
+	user = thegiantbeast
+
 [core]
 	ignorecase = false
 
@@ -43,5 +46,8 @@
 	pushInsteadOf = git@github.com:
 
 [credential "https://github.com"]
+	helper =
+	helper = !/opt/homebrew/bin/gh auth git-credential
+[credential "https://gist.github.com"]
 	helper =
 	helper = !/opt/homebrew/bin/gh auth git-credential

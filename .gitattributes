@@ -12,3 +12,5 @@
 .claude/rules/** filter=git-crypt diff=git-crypt
 .claude/skills/usage-meter/** filter=git-crypt diff=git-crypt
 .claude/skills/context7-mcp/** filter=git-crypt diff=git-crypt
+.codex/** filter=git-crypt diff=git-crypt
+.vibe/** filter=git-crypt diff=git-crypt

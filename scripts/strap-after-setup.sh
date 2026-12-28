@@ -99,6 +99,12 @@ echo "--> Linking k9s config"
 mkdir -p "${HOME}/Library/Application Support/k9s"
 ln -sf "${HOME}/.config/k9s/config.yaml" "${HOME}/Library/Application Support/k9s/config.yaml"
 
+echo "--> Linking VS Code user config"
+# VS Code on macOS reads from ~/Library/Application Support/Code/User/ — symlink to ~/.config/vscode/
+mkdir -p "${HOME}/Library/Application Support/Code/User"
+ln -sf "${HOME}/.config/vscode/settings.json" "${HOME}/Library/Application Support/Code/User/settings.json"
+ln -sf "${HOME}/.config/vscode/keybindings.json" "${HOME}/Library/Application Support/Code/User/keybindings.json"
+
 echo "--> Restoring ICM memory database from the icm-backup branch"
 # Runs before `icm init` so the restore lands on an absent target rather than
 # an empty database that icm would have just created.
