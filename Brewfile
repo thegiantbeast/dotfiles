@@ -25,6 +25,7 @@ brew "pinentry-mac"
 brew "rtk"
 brew "starship"
 brew "stow"
+brew "terminal-notifier"
 brew "thefuck"
 brew "tlrc"
 brew "unzip"
@@ -44,6 +45,7 @@ brew "git-lfs"
 brew "lazygit"
 
 # === Dev & Languages ===
+brew "bun"
 brew "cloudflared"
 brew "fnm"
 brew "go"
@@ -57,9 +59,12 @@ brew "cloud-sql-proxy"
 brew "k6"
 brew "k9s"
 brew "qemu"
+brew "wrangler"
 
 # === Networking & Ops ===
+brew "cloudflare-cli4"
 brew "iperf3"
+brew "mtr"
 brew "nmap"
 brew "rsync"
 brew "teamookla/speedtest/speedtest"
@@ -75,7 +80,6 @@ brew "gnupg"
 
 # === Casks ===
 # -- Browsers --
-cask "arc"
 cask "brave-browser"
 cask "firefox"
 cask "firefox@developer-edition"
@@ -89,6 +93,10 @@ cask "vivaldi"
 
 # -- Development --
 #cask "android-studio"
+cask "android-platform-tools"
+cask "antigravity-cli"
+cask "chatgpt"
+cask "claude"
 cask "claude-code@latest"
 cask "codex"
 cask "dbeaver-community"
@@ -96,7 +104,8 @@ cask "gcloud-cli"
 cask "ghostty"
 cask "github"
 cask "imageoptim"
-cask "lm-studio"
+cask "kiri"
+cask "mitmproxy"
 cask "ngrok"
 cask "orbstack"
 cask "postman"
@@ -132,7 +141,9 @@ cask "calibre"
 cask "creality-print"
 cask "displaylink"
 cask "keycastr"
+cask "monitorcontrol"
 cask "the-unarchiver"
+cask "utm"
 
 # -- Cloud & Networking --
 cask "expressvpn"
@@ -156,11 +167,9 @@ mas "Amphetamine", id: 937984704
 #mas "CapCut", id: 1500855883
 #mas "DaVinci Resolve", id: 571213070
 mas "GIPHY CAPTURE", id: 668208984
-mas "iMovie", id: 408981434
 mas "Prime Video", id: 545519333
 mas "Speedtest", id: 1153157709
 mas "Tailscale", id: 1475387142
-mas "The Unarchiver", id: 425424353
 mas "WhatsApp", id: 310633997
 mas "Windows App", id: 1295203466
 mas "Xcode", id: 497799835
