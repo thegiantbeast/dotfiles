@@ -3,6 +3,9 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 export HOMEBREW_BUNDLE_NO_LOCK=true
 export PATH="/opt/homebrew/opt/grep/libexec/gnubin:$PATH"
 
+# === Kiri (docker CLI) ===
+export PATH="$HOME/.kiri/bin:$PATH"
+
 # === Editor ===
 export EDITOR=vi
 
@@ -41,9 +44,5 @@ gpgconf --launch gpg-agent
 
 # === Google Cloud SDK completion ===
 if [ -f '/opt/homebrew/share/google-cloud-sdk/completion.zsh.inc' ]; then . '/opt/homebrew/share/google-cloud-sdk/completion.zsh.inc'; fi
-
-# === OrbStack ===
-source ~/.orbstack/shell/init.zsh 2>/dev/null || :
-
 
 . "$HOME/.local/bin/env"

@@ -426,19 +426,6 @@ section_big_files() {
 section_vms() {
   h1 "VM and container disk images"
   local f size
-  f="$HOME/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img.raw"
-  if [[ -f "$f" ]]; then
-    size=$(kb "$f")
-    printf '  %8s  OrbStack data.img.raw (allocated; apparent %s, sparse: shrinks when data inside is deleted)\n' \
-      "$(hr "$size")" "$(hr "$(apparent_kb "$f")")"
-    if pgrep -qf 'OrbStack.app' 2>/dev/null; then
-      as_user docker system df 2>/dev/null | sed 's/^/    /'; as_user orb list 2>/dev/null | sed 's/^/    /'
-    else
-      note "OrbStack not running: start it, then 'docker system df' and 'orb list' show what is inside"
-    fi
-    cand "$size" DECISION "OrbStack images/volumes/machines (inspect with docker system df first)" \
-      "docker system prune -a --volumes   # and 'orb delete <machine>' for unused Linux machines"
-  fi
   f="$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
   if [[ -f "$f" ]]; then
     size=$(kb "$f"); printf '  %8s  Docker Desktop Docker.raw\n' "$(hr "$size")"
