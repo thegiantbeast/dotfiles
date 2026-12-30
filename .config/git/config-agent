@@ -1,0 +1,11 @@
+# Agent-only Git config (use via GIT_CONFIG_GLOBAL=~/.gitconfig-agent)
+# Keeps human commits YubiKey-signed while preventing AI commits from poking YubiKey.
+[user]
+	name = ricardo-agent[bot]
+	email = ricardo-agent[bot]@users.noreply.github.com
+[commit]
+	gpgsign = false
+[core]
+	ignorecase = false
+[push]
+	autosetupremote = true
